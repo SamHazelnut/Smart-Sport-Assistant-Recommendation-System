@@ -1,63 +1,91 @@
 # src/train.py
-import re
+"""Training script for Feature Fusion (TF-IDF + OneHotEncoder) item profile artifacts."""
+
+from __future__ import annotations
+
 import os
+import sys
+
 import joblib
-import pandas as pd
+from scipy.sparse import hstack
 from sklearn.feature_extraction.text import TfidfVectorizer
-import nltk
-from nltk.corpus import stopwords
-from nltk.stem import WordNetLemmatizer
+from sklearn.preprocessing import OneHotEncoder
 
-# Download NLTK data
-nltk.download('stopwords', quiet=True)
-nltk.download('wordnet', quiet=True)
+current_dir = os.path.dirname(os.path.abspath(__file__))
+if current_dir not in sys.path:
+    sys.path.insert(0, current_dir)
 
-lemmatizer = WordNetLemmatizer()
-stop_words = set(stopwords.words('english'))
+from data_cleaning import (
+    CATEGORICAL_COLUMNS,
+    build_exercise_text,
+    get_project_root,
+    get_text_processors,
+    load_and_clean_data,
+)
 
-def clean_text(text: str) -> str:
-    if not isinstance(text, str):
-        return ""
-    text = text.lower()
-    text = re.sub(r'[^a-z0-9\s]', '', text)
-    tokens = text.split()
-    cleaned = [lemmatizer.lemmatize(word) for word in tokens if word not in stop_words]
-    return " ".join(cleaned)
+EXPECTED_ARTIFACTS = (
+    "tfidf_vectorizer.pkl",
+    "ohe_encoder.pkl",
+    "item_profile_matrix.pkl",
+    "preprocessed_df.pkl",
+)
+DEPRECATED_ARTIFACTS = ("tfidf_matrix.pkl",)
 
-def combine_features(row):
-    title = clean_text(row['Title'])
-    desc = clean_text(row['Desc'])
-    e_type = clean_text(row['Type'])
-    body_part = clean_text(row['BodyPart'])
-    equipment = clean_text(row['Equipment'])
-    level = clean_text(row['Level'])
-    
-    # Weighting categorical terms
-    return f"{title} {desc} {e_type} {e_type} {body_part} {body_part} {equipment} {equipment} {level}"
 
-def train_and_save(dataset_path: str = "data/workout_dataset.csv", output_dir: str = "models"):
-    os.makedirs(output_dir, exist_ok=True)
-    
+def train_and_save(
+    dataset_path: str = "data/workout_dataset.csv",
+    output_dir: str = "models",
+) -> dict[str, object]:
+    """Builds and persists the TF-IDF + One-Hot fused Item Profile Matrix and metadata."""
+    resolved_output_dir = (
+        output_dir
+        if os.path.isabs(output_dir)
+        else os.path.join(get_project_root(), output_dir)
+    )
+    os.makedirs(resolved_output_dir, exist_ok=True)
+
     print("Loading and preprocessing dataset...")
-    df = pd.read_csv(dataset_path)
-    df = df.dropna(subset=['Title', 'Desc']).reset_index(drop=True)
-    
-    for col in ['Type', 'BodyPart', 'Equipment', 'Level']:
-        if col in df.columns:
-            df[col] = df[col].fillna('').astype(str).str.strip()
+    lemmatizer, stop_words = get_text_processors()
+    raw_df = load_and_clean_data(dataset_path)
+    df = build_exercise_text(raw_df, lemmatizer=lemmatizer, stop_words=stop_words)
 
-    df['exercise_text'] = df.apply(combine_features, axis=1)
+    print("Building TF-IDF Vector Space for exercise_text...")
+    tfidf_vectorizer = TfidfVectorizer(stop_words="english")
+    tfidf_matrix = tfidf_vectorizer.fit_transform(df["exercise_text"])
 
-    print("Building TF-IDF Vector Space...")
-    vectorizer = TfidfVectorizer(stop_words='english')
-    tfidf_matrix = vectorizer.fit_transform(df['exercise_text'])
+    print("Building One-Hot Encoding for categorical attributes...")
+    ohe_encoder = OneHotEncoder(handle_unknown="ignore")
+    ohe_matrix = ohe_encoder.fit_transform(df[list(CATEGORICAL_COLUMNS)])
 
-    # Save artifacts
-    print("Saving vectorizer, matrix, and dataframe...")
-    joblib.dump(vectorizer, os.path.join(output_dir, "tfidf_vectorizer.pkl"))
-    joblib.dump(tfidf_matrix, os.path.join(output_dir, "tfidf_matrix.pkl"))
-    joblib.dump(df, os.path.join(output_dir, "preprocessed_df.pkl"))
-    print("Training complete! Model artifacts saved to 'models/' directory.")
+    print("Fusing TF-IDF and One-Hot matrices into Item Profile Matrix...")
+    item_profile_matrix = hstack([tfidf_matrix, ohe_matrix]).tocsr()
+    print(
+        f"Item Profile Matrix shape: {item_profile_matrix.shape} "
+        f"(TF-IDF: {tfidf_matrix.shape[1]}, OHE: {ohe_matrix.shape[1]})"
+    )
+
+    print(f"Saving artifacts to '{resolved_output_dir}'...")
+    joblib.dump(tfidf_vectorizer, os.path.join(resolved_output_dir, "tfidf_vectorizer.pkl"))
+    joblib.dump(ohe_encoder, os.path.join(resolved_output_dir, "ohe_encoder.pkl"))
+    joblib.dump(item_profile_matrix, os.path.join(resolved_output_dir, "item_profile_matrix.pkl"))
+    joblib.dump(df, os.path.join(resolved_output_dir, "preprocessed_df.pkl"))
+
+    for stale_name in DEPRECATED_ARTIFACTS:
+        stale_path = os.path.join(resolved_output_dir, stale_name)
+        if os.path.exists(stale_path):
+            os.remove(stale_path)
+            print(f"Removed unused legacy artifact: {stale_name}")
+
+    print("Training complete! All active artifacts saved successfully.")
+    return {
+        "rows": len(df),
+        "tfidf_features": tfidf_matrix.shape[1],
+        "ohe_features": ohe_matrix.shape[1],
+        "fused_shape": item_profile_matrix.shape,
+        "output_dir": resolved_output_dir,
+        "artifacts": list(EXPECTED_ARTIFACTS),
+    }
+
 
 if __name__ == "__main__":
     train_and_save()

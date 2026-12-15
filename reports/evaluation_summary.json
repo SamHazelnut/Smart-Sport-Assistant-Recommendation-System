@@ -1,0 +1,212 @@
+{
+  "artifact_summary": {
+    "dataset_rows": 1329,
+    "tfidf_vocab_size": 1980,
+    "ohe_feature_count": 38,
+    "fused_matrix_shape": [
+      1329,
+      2018
+    ],
+    "true_positive_cosine_threshold": 0.5
+  },
+  "aggregate_metrics": {
+    "total_profiles": 10,
+    "total_recommendations_evaluated": 100,
+    "cosine_ge_0_50_rate": 0.41,
+    "cosine_ge_0_50_count": 41,
+    "overall_mean_cosine": 0.5262,
+    "overall_mean_adjusted_score": 0.5703,
+    "bodypart_alignment_rate": 0.8875,
+    "all_safety_checks_passed": true
+  },
+  "profile_results": [
+    {
+      "profile_id": "P1",
+      "label": "Beginner Male | Chest + Dumbbell + Incline Press",
+      "was_translated": false,
+      "translated_query": "upper chest incline press",
+      "top_3_titles": [
+        "Reverse-grip incline dumbbell bench press",
+        "Incline dumbbell chest fly",
+        "UP Incline Dumbbell Press"
+      ],
+      "mean_cosine": 0.7151,
+      "max_cosine": 0.8833,
+      "mean_adjusted": 0.7851,
+      "cos_ge_0_50_count": 10,
+      "bodypart_match_count": 10
+    },
+    {
+      "profile_id": "P2",
+      "label": "Intermediate Female | Lower Body + Body Only",
+      "was_translated": false,
+      "translated_query": "glute and hamstring toning",
+      "top_3_titles": [
+        "Single-leg glute bridge",
+        "Glute bridge",
+        "Natural Glute Ham Raise - Gethin Variation"
+      ],
+      "mean_cosine": 0.7259,
+      "max_cosine": 0.7447,
+      "mean_adjusted": 0.7959,
+      "cos_ge_0_50_count": 10,
+      "bodypart_match_count": 10
+    },
+    {
+      "profile_id": "P3",
+      "label": "Heavy Male (96kg) | Plyometrics Joint Safety",
+      "was_translated": false,
+      "translated_query": "explosive jumping workout",
+      "top_3_titles": [
+        "Jumping knee up-down",
+        "Jump Squat",
+        "Jumping jack-"
+      ],
+      "mean_cosine": 0.3681,
+      "max_cosine": 0.3873,
+      "mean_adjusted": 0.2761,
+      "cos_ge_0_50_count": 0,
+      "bodypart_match_count": null
+    },
+    {
+      "profile_id": "P4",
+      "label": "Malay Query | Lower Back Pain Stretching",
+      "was_translated": true,
+      "translated_query": "stretching for lower back pain",
+      "top_3_titles": [
+        "Standing leg swing",
+        "Lower back SMR",
+        "Exercise ball weighted hyperextension"
+      ],
+      "mean_cosine": 0.4659,
+      "max_cosine": 0.523,
+      "mean_adjusted": 0.5399,
+      "cos_ge_0_50_count": 1,
+      "bodypart_match_count": 6
+    },
+    {
+      "profile_id": "P5",
+      "label": "Malay Free-Text Only | Legs ('saya nak buat senaman kaki')",
+      "was_translated": true,
+      "translated_query": "i want do exercise workout legs",
+      "top_3_titles": [
+        "Seated Leg Press",
+        "Thigh abductor",
+        "Calf Press On The Leg Press Machine"
+      ],
+      "mean_cosine": 0.1958,
+      "max_cosine": 0.2282,
+      "mean_adjusted": 0.2358,
+      "cos_ge_0_50_count": 0,
+      "bodypart_match_count": 10
+    },
+    {
+      "profile_id": "P6",
+      "label": "Malay Free-Text | Arms & Hands with Dumbbell",
+      "was_translated": true,
+      "translated_query": "exercise workout arms and hands use dumbbell",
+      "top_3_titles": [
+        "Seated Dumbbell Curl - Gethin Variation",
+        "Single-arm dumbbell triceps extension",
+        "Alternating incline dumbbell biceps curl"
+      ],
+      "mean_cosine": 0.4729,
+      "max_cosine": 0.481,
+      "mean_adjusted": 0.5129,
+      "cos_ge_0_50_count": 0,
+      "bodypart_match_count": 10
+    },
+    {
+      "profile_id": "P7",
+      "label": "Bilingual Mixed (88kg) | Knee Pain Safety",
+      "was_translated": true,
+      "translated_query": "knee pain lower body stretching",
+      "top_3_titles": [
+        "Adductor SMR",
+        "Calf SMR",
+        "Standing leg swing"
+      ],
+      "mean_cosine": 0.398,
+      "max_cosine": 0.4254,
+      "mean_adjusted": 0.524,
+      "cos_ge_0_50_count": 0,
+      "bodypart_match_count": 10
+    },
+    {
+      "profile_id": "P8",
+      "label": "Intermediate Male | Upper Body + Barbell",
+      "was_translated": false,
+      "translated_query": "compound chest and back press row",
+      "top_3_titles": [
+        "AM Barbell Shoulder Press",
+        "Standing barbell shoulder press",
+        "AM Flat Bench Barbell Press"
+      ],
+      "mean_cosine": 0.7466,
+      "max_cosine": 0.754,
+      "mean_adjusted": 0.8166,
+      "cos_ge_0_50_count": 10,
+      "bodypart_match_count": 10
+    },
+    {
+      "profile_id": "P9",
+      "label": "Beginner Cardio | Body Only Jump Rope / Conditioning",
+      "was_translated": false,
+      "translated_query": "cardio fat burn conditioning",
+      "top_3_titles": [
+        "Shadow boxing",
+        "Jumping rope",
+        "Shuttle run"
+      ],
+      "mean_cosine": 0.4599,
+      "max_cosine": 0.4794,
+      "mean_adjusted": 0.4599,
+      "cos_ge_0_50_count": 0,
+      "bodypart_match_count": null
+    },
+    {
+      "profile_id": "P10",
+      "label": "Shoulder Pain Cue | Shoulders + Bands",
+      "was_translated": false,
+      "translated_query": "shoulder pain safe mobility",
+      "top_3_titles": [
+        "Band front raise rear fly row combo",
+        "Band lateral raise",
+        "Band Pull Apart"
+      ],
+      "mean_cosine": 0.7143,
+      "max_cosine": 0.8601,
+      "mean_adjusted": 0.7568,
+      "cos_ge_0_50_count": 10,
+      "bodypart_match_count": 5
+    }
+  ],
+  "safety_checks": {
+    "high_weight_plyo_penalty": {
+      "passed": true,
+      "normal_weight_top_score": 0.379,
+      "heavy_weight_top_score": 0.2843,
+      "heavy_weight_rule_delta": -0.0948,
+      "badge": "\u26a0\ufe0f Joint Caution (High Body Weight)"
+    },
+    "gender_alignment_rules": {
+      "passed": true,
+      "female_top": "Single-leg glute bridge",
+      "female_badge": "\u2728 Core & Stability Boost",
+      "male_top": "Bodyweight Flyes",
+      "male_badge": "\ud83d\udcaa Upper Body Compound Boost"
+    },
+    "injury_cue_rules": {
+      "passed": true,
+      "knee_top": "Standing leg swing",
+      "knee_badge": "\ud83e\ude79 Knee-Safe Option",
+      "back_top": "Lower back SMR",
+      "back_badge": "\ud83e\ude79 Back-Friendly / Mobility"
+    },
+    "strict_filter_behavior": {
+      "passed": true,
+      "strict_valid_count": 5,
+      "strict_empty_count": 0
+    }
+  }
+}

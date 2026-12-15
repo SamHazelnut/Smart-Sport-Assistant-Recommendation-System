@@ -1,31 +1,41 @@
 # src/recommender.py
-import re
+"""Content-Based Filtering engine using Feature Fusion (TF-IDF + One-Hot) and Rule-Based Safety."""
+
+from __future__ import annotations
+
 import os
+import re
+import sys
+from typing import Any, Optional
+
 import joblib
 import numpy as np
 import pandas as pd
+from scipy.sparse import csr_matrix, hstack
 from sklearn.metrics.pairwise import cosine_similarity
-import nltk
-from nltk.corpus import stopwords
-from nltk.stem import WordNetLemmatizer
 
+current_dir = os.path.dirname(os.path.abspath(__file__))
+if current_dir not in sys.path:
+    sys.path.insert(0, current_dir)
+
+from data_cleaning import clean_text, get_text_processors, resolve_project_path
 from translator import translate_query
 
-# Conversational filler words that should not distort TF-IDF query weights
-CONVERSATIONAL_STOPWORDS = {
+# Conversational filler words excluded from TF-IDF user query vectors
+CONVERSATIONAL_STOPWORDS: set[str] = {
     "want", "need", "like", "give", "show", "do", "doing", "would", "get", "got",
     "good", "best", "workout", "workouts", "exercise", "exercises", "please",
-    "routine", "day", "target", "focus", "feel", "looking", "look", "try"
+    "routine", "day", "target", "focus", "feel", "looking", "look", "try",
 }
 
-# Anatomical hierarchy and natural language synonym dictionary
-BODY_HIERARCHY = {
+# Anatomical hierarchy and natural-language synonym dictionary
+BODY_HIERARCHY: dict[str, list[str]] = {
     "Lower Body": ["Quadriceps", "Hamstrings", "Calves", "Glutes", "Abductors", "Adductors"],
     "Upper Body": ["Chest", "Shoulders", "Biceps", "Triceps", "Forearms", "Lats", "Middle Back", "Traps"],
-    "Core": ["Abdominals", "Lower Back"]
+    "Core": ["Abdominals", "Lower Back"],
 }
 
-BODY_PART_SYNONYMS = {
+BODY_PART_SYNONYMS: dict[str, list[str]] = {
     # Lower Body / Legs
     "lower body": ["Quadriceps", "Hamstrings", "Calves", "Glutes", "Abductors", "Adductors"],
     "leg": ["Quadriceps", "Hamstrings", "Calves", "Glutes", "Abductors", "Adductors"],
@@ -51,7 +61,6 @@ BODY_PART_SYNONYMS = {
     "adductors": ["Adductors"],
     "abductor": ["Abductors"],
     "abductors": ["Abductors"],
-
     # Upper Body - Arms & Hands
     "arm": ["Biceps", "Triceps", "Forearms"],
     "arms": ["Biceps", "Triceps", "Forearms"],
@@ -66,14 +75,12 @@ BODY_PART_SYNONYMS = {
     "wrist": ["Forearms"],
     "wrists": ["Forearms"],
     "grip": ["Forearms"],
-
     # Upper Body - Chest
     "chest": ["Chest"],
     "pec": ["Chest"],
     "pecs": ["Chest"],
     "pectoral": ["Chest"],
     "pectorals": ["Chest"],
-
     # Upper Body - Shoulders & Traps
     "shoulder": ["Shoulders"],
     "shoulders": ["Shoulders"],
@@ -84,7 +91,6 @@ BODY_PART_SYNONYMS = {
     "trap": ["Traps"],
     "traps": ["Traps"],
     "trapezius": ["Traps"],
-
     # Upper Body - Back (Specific regions ordered before generic 'back')
     "lower back": ["Lower Back"],
     "lumbar": ["Lower Back"],
@@ -95,7 +101,6 @@ BODY_PART_SYNONYMS = {
     "lats": ["Lats"],
     "latissimus": ["Lats"],
     "back": ["Lats", "Middle Back", "Lower Back"],
-
     # Core & Abs
     "sixpack": ["Abdominals"],
     "six pack": ["Abdominals"],
@@ -108,98 +113,310 @@ BODY_PART_SYNONYMS = {
     "belly": ["Abdominals"],
     "oblique": ["Abdominals"],
     "obliques": ["Abdominals"],
-
     # Upper Body General
-    "upper body": ["Chest", "Shoulders", "Biceps", "Triceps", "Forearms", "Lats", "Middle Back", "Traps"]
+    "upper body": ["Chest", "Shoulders", "Biceps", "Triceps", "Forearms", "Lats", "Middle Back", "Traps"],
 }
 
+# Rule-Based Safety Constants
+HIGH_BODY_WEIGHT_KG: float = 85.0
+TRUE_POSITIVE_THRESHOLD: float = 0.50
+
+JOINT_FRIENDLY_EQUIPMENT: frozenset[str] = frozenset(
+    {"Machine", "Cable", "Body Only", "Bands", "Exercise Ball", "Foam Roll"}
+)
+HIGH_KNEE_IMPACT_KEYWORDS: tuple[str, ...] = (
+    "squat", "lunge", "jump", "plyo", "burpee", "step-up", "high knee", "sprint", "hop",
+)
+HIGH_SPINE_LOAD_KEYWORDS: tuple[str, ...] = ("deadlift", "good morning", "squat", "bent-over", "bent over")
+OVERHEAD_SHOULDER_KEYWORDS: tuple[str, ...] = ("press", "snatch", "jerk", "dip", "upright row")
+
+INJURY_CUE_PATTERNS: dict[str, tuple[str, ...]] = {
+    "knee_pain": (
+        r"\bknee pain\b",
+        r"\bsore knee\b",
+        r"\bbad knee\b",
+        r"\bknee injury\b",
+        r"\bhurt knee\b",
+        r"\bknee friendly\b",
+        r"\bweak knee\b",
+        r"\bprotect knee\b",
+    ),
+    "lower_back_pain": (
+        r"\blower back pain\b",
+        r"\bback pain\b",
+        r"\bbad back\b",
+        r"\bsore back\b",
+        r"\bback injury\b",
+        r"\blumbar pain\b",
+        r"\bback relief\b",
+    ),
+    "shoulder_pain": (
+        r"\bshoulder pain\b",
+        r"\bsore shoulder\b",
+        r"\bbad shoulder\b",
+        r"\bshoulder injury\b",
+        r"\brotator cuff\b",
+    ),
+}
+
+OUTPUT_COLUMNS: list[str] = [
+    "Title",
+    "Type",
+    "BodyPart",
+    "Equipment",
+    "Level",
+    "Desc",
+    "match_percentage",
+    "cosine_similarity",
+    "rule_adjustment",
+    "adjusted_score",
+    "safety_badge",
+    "safety_explanation",
+]
+
+
 class SmartSportRecommender:
-    def __init__(self, model_dir: str = "models"):
-        self.model_dir = model_dir
-        self.lemmatizer = WordNetLemmatizer()
-        self.base_stop_words = set(stopwords.words('english'))
-        self.stop_words = self.base_stop_words | CONVERSATIONAL_STOPWORDS
-        self.last_translation = {}
+    """Fused TF-IDF + One-Hot Content-Based Recommender with Rule-Based Safety Layer."""
+
+    def __init__(self, model_dir: str = "models") -> None:
+        self.model_dir: str = resolve_project_path(model_dir)
+        self.lemmatizer, self.stop_words = get_text_processors(
+            extra_stopwords=CONVERSATIONAL_STOPWORDS
+        )
+        self.last_translation: dict[str, Any] = {}
+        self.last_query_info: dict[str, Any] = {}
         self._load_artifacts()
 
-    def _load_artifacts(self):
-        """Loads pre-trained vectorizer, tfidf matrix, and preprocessed dataframe."""
+    def _load_artifacts(self) -> None:
+        """Loads pre-trained TF-IDF vectorizer, OneHotEncoder, Item Profile Matrix, and dataframe."""
         vec_path = os.path.join(self.model_dir, "tfidf_vectorizer.pkl")
-        matrix_path = os.path.join(self.model_dir, "tfidf_matrix.pkl")
+        ohe_path = os.path.join(self.model_dir, "ohe_encoder.pkl")
+        matrix_path = os.path.join(self.model_dir, "item_profile_matrix.pkl")
         df_path = os.path.join(self.model_dir, "preprocessed_df.pkl")
 
-        if not (os.path.exists(vec_path) and os.path.exists(matrix_path) and os.path.exists(df_path)):
-            raise FileNotFoundError("Model artifacts not found. Run 'python src/train.py' first.")
+        if not (
+            os.path.exists(vec_path)
+            and os.path.exists(ohe_path)
+            and os.path.exists(matrix_path)
+            and os.path.exists(df_path)
+        ):
+            raise FileNotFoundError(
+                f"Model artifacts not found in '{self.model_dir}'. Run 'python src/train.py' first."
+            )
 
-        self.vectorizer = joblib.load(vec_path)
-        self.tfidf_matrix = joblib.load(matrix_path)
+        self.tfidf_vectorizer = joblib.load(vec_path)
+        self.ohe_encoder = joblib.load(ohe_path)
+        self.item_profile_matrix = joblib.load(matrix_path)
         self.df = joblib.load(df_path)
+        self._ohe_feature_names: list[str] = list(
+            self.ohe_encoder.get_feature_names_out()
+        )
+        self._ohe_index_map: dict[str, int] = {
+            name: idx for idx, name in enumerate(self._ohe_feature_names)
+        }
 
     def _clean_text(self, text: str) -> str:
-        """Preprocesses query text through normalization, regex cleaning, and lemmatization."""
-        if not isinstance(text, str):
-            return ""
-        text = text.lower()
-        text = re.sub(r'[^a-z0-9\s]', '', text)
-        tokens = text.split()
-        cleaned = [self.lemmatizer.lemmatize(word) for word in tokens if word not in self.stop_words]
-        return " ".join(cleaned)
+        """Preprocesses user query text using the unified cleaning pipeline."""
+        return clean_text(text, lemmatizer=self.lemmatizer, stop_words=self.stop_words)
 
     def detect_body_parts_from_text(self, text: str) -> list[str]:
-        """
-        Detects anatomical body part targets from free-text using synonym taxonomy.
-        Consumes longer phrases first to prevent sub-string conflicts.
-        """
+        """Detects anatomical body part targets from free text using the synonym taxonomy."""
         if not text:
             return []
-            
+
         working_text = text.lower()
-        detected = set()
-        
-        # Sort keys by length descending to match composite phrases first
+        detected: list[str] = []
+        seen: set[str] = set()
+
         for key in sorted(BODY_PART_SYNONYMS.keys(), key=lambda x: -len(x)):
-            pattern = r'\b' + re.escape(key) + r'\b'
+            pattern = r"\b" + re.escape(key) + r"\b"
             if re.search(pattern, working_text):
                 for part in BODY_PART_SYNONYMS[key]:
-                    detected.add(part)
-                # Mask out matched phrase so smaller substrings don't create false positives
-                working_text = re.sub(pattern, ' ', working_text)
-                
-        return list(detected)
+                    if part not in seen:
+                        seen.add(part)
+                        detected.append(part)
+                working_text = re.sub(pattern, " ", working_text)
+
+        return detected
+
+    def detect_injury_cues(self, text: str) -> list[str]:
+        """Extracts pain or injury safety cues (knee, lower back, shoulder) from text."""
+        if not text:
+            return []
+
+        text_lower = text.lower()
+        cues: list[str] = []
+        for cue_name, patterns in INJURY_CUE_PATTERNS.items():
+            if any(re.search(pattern, text_lower) for pattern in patterns):
+                cues.append(cue_name)
+        return cues
 
     def resolve_body_parts(self, target_input: str) -> list[str]:
-        """Maps user selection (e.g. 'Lower Body / Legs', 'Arms & Hands') to dataset body parts."""
-        if not target_input or target_input.startswith("Any"):
+        """Maps structured UI selection (regional group or exact muscle) to dataset BodyPart values."""
+        if not target_input or target_input.startswith("Any") or target_input.startswith("---"):
             return []
-            
-        target_lower = target_input.lower()
-        
-        # High-level regional groupings
-        if "lower body" in target_lower or "legs" in target_lower:
-            return BODY_HIERARCHY["Lower Body"]
-        elif "upper body" in target_lower:
-            return BODY_HIERARCHY["Upper Body"]
-        elif "arms" in target_lower or "hands" in target_lower:
-            return ["Biceps", "Triceps", "Forearms"]
-        elif "lower back" in target_lower:
-            return ["Lower Back"]
-        elif "middle back" in target_lower:
-            return ["Middle Back"]
-        elif "back" in target_lower:
-            return ["Lats", "Middle Back", "Lower Back"]
-        elif "core" in target_lower or "abdominals" in target_lower or "abs" in target_lower:
-            return BODY_HIERARCHY["Core"]
-        elif "shoulders" in target_lower:
-            return ["Shoulders", "Traps"]
-        elif "chest" in target_lower:
-            return ["Chest"]
-            
-        # Check direct dataset match
-        for part in self.df['BodyPart'].dropna().unique():
-            if part.lower() == target_lower or part.lower() in target_lower:
+
+        target_clean = target_input.strip()
+        target_lower = target_clean.lower()
+
+        # Check exact dataset BodyPart match first so specific selections stay exact
+        for part in self.df["BodyPart"].dropna().unique():
+            if part.lower() == target_lower:
                 return [part]
-                
+
+        # Regional group mappings
+        if "lower body" in target_lower or "legs" in target_lower:
+            return list(BODY_HIERARCHY["Lower Body"])
+        if "upper body" in target_lower:
+            return list(BODY_HIERARCHY["Upper Body"])
+        if "arms" in target_lower or "hands" in target_lower:
+            return ["Biceps", "Triceps", "Forearms"]
+        if "lower back" in target_lower:
+            return ["Lower Back"]
+        if "middle back" in target_lower:
+            return ["Middle Back"]
+        if "back" in target_lower:
+            return ["Lats", "Middle Back", "Lower Back"]
+        if "core" in target_lower or "abdominals" in target_lower or "abs" in target_lower:
+            return list(BODY_HIERARCHY["Core"])
+        if "shoulders" in target_lower:
+            return ["Shoulders", "Traps"]
+        if "chest" in target_lower:
+            return ["Chest"]
+
         return []
+
+    def _build_user_cat_vector(
+        self,
+        fitness_goal: str,
+        target_body_parts: list[str],
+        equipment: str,
+        difficulty_level: str,
+    ) -> csr_matrix:
+        """Builds the One-Hot categorical vector for the User Profile Vector."""
+        cat_df = pd.DataFrame(
+            [
+                {
+                    "Type": fitness_goal if fitness_goal != "Any" else "",
+                    "BodyPart": "",
+                    "Equipment": equipment if equipment != "Any" else "",
+                    "Level": difficulty_level if difficulty_level != "Any" else "",
+                }
+            ]
+        )
+
+        base_vec = self.ohe_encoder.transform(cat_df).toarray()
+
+        if target_body_parts:
+            weight_per_part = 1.0 / len(target_body_parts)
+            for bp in target_body_parts:
+                feature_idx = self._ohe_index_map.get(f"BodyPart_{bp}")
+                if feature_idx is not None:
+                    base_vec[0, feature_idx] = weight_per_part
+
+        return csr_matrix(base_vec)
+
+    def _apply_safety_rules(
+        self,
+        row: pd.Series,
+        raw_score: float,
+        gender: str,
+        body_weight: float,
+        target_body_parts: list[str],
+        injury_cues: list[str],
+    ) -> tuple[float, list[str], list[str]]:
+        """
+        Applies bounded post-similarity Rule-Based Safety & Physiological adjustments.
+
+        Returns:
+            (bounded_score, badges, explanation_reasons)
+        """
+        score = float(raw_score)
+        badges: list[str] = []
+        reasons: list[str] = []
+
+        title_lower = str(row["Title"]).lower()
+        ex_type = str(row["Type"])
+        body_part = str(row["BodyPart"])
+        equipment = str(row["Equipment"])
+        level = str(row["Level"])
+
+        # 1. Body Weight & Joint-Impact Safety Rules
+        if body_weight >= HIGH_BODY_WEIGHT_KG:
+            is_high_impact = ex_type == "Plyometrics" or any(
+                kw in title_lower for kw in ("jump", "burpee", "plyo")
+            )
+            if is_high_impact:
+                score *= 0.75
+                badges.append("⚠️ Joint Caution (High Body Weight)")
+                reasons.append(f"Body weight ≥ {HIGH_BODY_WEIGHT_KG:.0f}kg: -25% penalty on high-impact movement")
+            elif equipment in JOINT_FRIENDLY_EQUIPMENT:
+                score += 0.03
+                badges.append("🛡️ Joint-Friendly")
+                reasons.append(f"Body weight ≥ {HIGH_BODY_WEIGHT_KG:.0f}kg: +0.03 boost for controlled equipment ({equipment})")
+
+        # 2. Gender Physiological & Ergonomic Alignment Rules
+        if gender == "Female":
+            if ex_type == "Strongman" and level in ("Intermediate", "Expert"):
+                score *= 0.80
+                badges.append("⚠️ Heavy Load Caution")
+                reasons.append("Female profile: -20% safety scaling on heavy Strongman lifts")
+            elif body_part in ("Glutes", "Hamstrings", "Abdominals"):
+                score += 0.03
+                badges.append("✨ Core & Stability Boost")
+                reasons.append(f"Female profile: +0.03 alignment boost for {body_part}")
+        elif gender == "Male":
+            if body_part in ("Chest", "Shoulders", "Lats", "Biceps", "Triceps") and ex_type == "Strength":
+                score += 0.03
+                badges.append("💪 Upper Body Compound Boost")
+                reasons.append(f"Male profile: +0.03 alignment boost for {body_part} Strength")
+
+        # 3. Pain / Injury Keyword Rules
+        if "knee_pain" in injury_cues:
+            if ex_type == "Plyometrics" or any(kw in title_lower for kw in HIGH_KNEE_IMPACT_KEYWORDS):
+                score *= 0.70
+                badges.append("⚠️ Knee-Impact Caution")
+                reasons.append("Knee cue detected: -30% penalty on knee-loading movement")
+            elif ex_type == "Stretching" or equipment in ("Foam Roll", "Bands"):
+                score += 0.08
+                badges.append("🩹 Knee-Safe Option")
+                reasons.append("Knee cue detected: +0.08 boost for low-impact/mobility work")
+
+        if "lower_back_pain" in injury_cues:
+            if equipment == "Barbell" and any(kw in title_lower for kw in HIGH_SPINE_LOAD_KEYWORDS):
+                score *= 0.70
+                badges.append("⚠️ Spine-Load Caution")
+                reasons.append("Back pain cue detected: -30% penalty on heavy barbell spine load")
+            elif (
+                ex_type == "Stretching"
+                or (
+                    equipment in ("Body Only", "Foam Roll", "Exercise Ball")
+                    and body_part in ("Lower Back", "Abdominals", "Glutes", "Hamstrings")
+                )
+            ):
+                score += 0.05
+                badges.append("🩹 Back-Friendly / Mobility")
+                reasons.append("Back pain cue detected: +0.05 boost for gentle mobility/core support")
+
+        if "shoulder_pain" in injury_cues:
+            if body_part in ("Shoulders", "Chest") and any(
+                kw in title_lower for kw in OVERHEAD_SHOULDER_KEYWORDS
+            ):
+                score *= 0.75
+                badges.append("⚠️ Overhead Shoulder Caution")
+                reasons.append("Shoulder cue detected: -25% penalty on pressing/overhead stress")
+            elif ex_type == "Stretching" or equipment in ("Bands", "Foam Roll"):
+                score += 0.04
+                badges.append("🩹 Shoulder-Safe Option")
+                reasons.append("Shoulder cue detected: +0.04 boost for low-stress mobility/band work")
+
+        # 4. Anatomical Target Reinforcement
+        if target_body_parts and body_part in target_body_parts:
+            score += 0.04
+            reasons.append(f"Anatomical match (+0.04 for {body_part})")
+
+        bounded_score = float(np.clip(score, 0.0, 1.0))
+        return bounded_score, badges, reasons
 
     def recommend(
         self,
@@ -208,145 +425,164 @@ class SmartSportRecommender:
         difficulty_level: str = "Any",
         target_body_part: str = "Any",
         free_text: str = "",
+        gender: str = "Any",
+        body_weight: float = 70.0,
         filter_mode: str = "Smart Hybrid",
-        top_n: int = 10
-    ):
+        top_n: int = 10,
+        allow_online_translation: bool = True,
+    ) -> pd.DataFrame:
         """
-        Generates exercise recommendations by fusing structured selections,
-        an anatomical body dictionary, Malay-to-English translation, and free-text intent.
+        Generates Top-N exercise recommendations using:
+        1. Bilingual Malay-to-English query translation
+        2. Feature Fusion (TF-IDF + One-Hot Encoding)
+        3. Cosine Similarity ranking
+        4. Bounded Rule-Based Safety Layer (body weight, gender, injury cues)
         """
+        if top_n < 1:
+            raise ValueError("top_n must be at least 1.")
+        if body_weight <= 0:
+            raise ValueError("body_weight must be positive.")
+
         results_df = self.df.copy()
 
-        # 0. Malay to English Translation Pipeline
-        translated_free_text, was_translated, trans_source = translate_query(free_text)
+        # Step 0: Malay-to-English translation
+        translated_free_text, was_translated, trans_source = translate_query(
+            free_text, allow_online=allow_online_translation
+        )
         self.last_translation = {
             "original": free_text,
             "translated": translated_free_text,
             "was_translated": was_translated,
-            "source": trans_source
+            "source": trans_source,
         }
 
-        # 1. Resolve body parts from structured dropdown and translated free-text
+        # Step 1: Resolve body parts and injury safety cues
         selected_body_parts = self.resolve_body_parts(target_body_part)
         detected_free_text_body_parts = self.detect_body_parts_from_text(translated_free_text)
+        target_body_parts = (
+            selected_body_parts if selected_body_parts else detected_free_text_body_parts
+        )
+        injury_cues = self.detect_injury_cues(translated_free_text)
 
-        # Active target body parts (selection takes precedence, otherwise free-text detected)
-        if selected_body_parts:
-            target_body_parts = selected_body_parts
-        elif detected_free_text_body_parts:
-            target_body_parts = detected_free_text_body_parts
-        else:
-            target_body_parts = []
-
-        # 2. Extract active structured constraints
-        active_filters = {}
-        structured_tokens = []
-
-        if fitness_goal and fitness_goal not in ["Any", "All", ""]:
-            active_filters['Type'] = fitness_goal
-            structured_tokens.extend([fitness_goal, fitness_goal])
-
-        if equipment and equipment not in ["Any", "All", ""]:
-            active_filters['Equipment'] = equipment
-            structured_tokens.extend([equipment, equipment])
-
-        if difficulty_level and difficulty_level not in ["Any", "All", ""]:
-            active_filters['Level'] = difficulty_level
-            structured_tokens.append(difficulty_level)
-
+        # Build TF-IDF query string
+        query_tokens: list[str] = []
+        if fitness_goal != "Any":
+            query_tokens.append(fitness_goal)
+        if equipment != "Any":
+            query_tokens.append(equipment)
+        if difficulty_level != "Any":
+            query_tokens.append(difficulty_level)
         if target_body_parts:
-            # Query expansion: add target body parts into TF-IDF query space
-            for bp in target_body_parts:
-                structured_tokens.append(bp.lower())
+            query_tokens.extend(bp.lower() for bp in target_body_parts)
+        if translated_free_text:
+            query_tokens.append(translated_free_text)
 
-        cleaned_free_text = self._clean_text(translated_free_text)
-        cleaned_structured = self._clean_text(" ".join(structured_tokens))
+        combined_text_query = " ".join(query_tokens).strip()
+        cleaned_text = self._clean_text(combined_text_query)
 
-        if cleaned_structured and cleaned_free_text:
-            combined_query = f"{cleaned_structured} {cleaned_free_text}"
-        elif cleaned_free_text:
-            combined_query = cleaned_free_text
-        elif cleaned_structured:
-            combined_query = cleaned_structured
-        else:
-            combined_query = ""
+        # Handle completely empty preference input
+        if not combined_text_query and not target_body_parts:
+            empty_df = results_df.head(0).copy()
+            for col in ("match_percentage", "cosine_similarity", "rule_adjustment", "adjusted_score", "safety_badge", "safety_explanation"):
+                empty_df[col] = pd.Series(dtype="object")
+            self.last_query_info = {
+                "empty_input": True,
+                "strict_filter_applied": False,
+                "strict_no_matches": False,
+                "target_body_parts": [],
+                "injury_cues": [],
+            }
+            empty_df.attrs["translation"] = self.last_translation
+            empty_df.attrs["query_info"] = self.last_query_info
+            return empty_df[OUTPUT_COLUMNS]
 
-        # Handle empty query case
-        if not combined_query and not target_body_parts:
-            results_df['similarity_score'] = 0.0
-            results_df['match_percentage'] = 0
-            results_df['matched_criteria_count'] = 0
-            results_df.attrs['translation'] = self.last_translation
-            return results_df.head(top_n)[['Title', 'Type', 'BodyPart', 'Equipment', 'Level', 'Desc', 'match_percentage', 'similarity_score', 'matched_criteria_count']]
+        # Step 2: Feature Fusion (User Profile Vector)
+        user_text_vec = self.tfidf_vectorizer.transform([cleaned_text])
+        user_cat_vec = self._build_user_cat_vector(
+            fitness_goal=fitness_goal,
+            target_body_parts=target_body_parts,
+            equipment=equipment,
+            difficulty_level=difficulty_level,
+        )
+        user_profile_vec = hstack([user_text_vec, user_cat_vec]).tocsr()
 
-        # 3. TF-IDF Semantic Content Similarity
-        query_vector = self.vectorizer.transform([combined_query])
-        text_sim = cosine_similarity(query_vector, self.tfidf_matrix).flatten()
+        # Step 3: Cosine Similarity Calculation
+        raw_cosine_sim = cosine_similarity(
+            user_profile_vec, self.item_profile_matrix
+        ).flatten()
+        results_df["cosine_similarity"] = raw_cosine_sim
 
-        # 4. Body Part Alignment Score
-        if target_body_parts:
-            body_part_match = results_df['BodyPart'].isin(target_body_parts).astype(float).to_numpy()
-        else:
-            body_part_match = np.ones(len(results_df)) * 0.5  # Neutral if no body part specified
-
-        # 5. Other Categorical Matches (Type, Equipment, Level)
-        cat_matches = pd.Series(0, index=results_df.index)
-        total_criteria = len(active_filters) + (1 if target_body_parts else 0)
-
-        for col, val in active_filters.items():
-            is_match = (results_df[col].str.lower() == val.lower())
-            cat_matches += is_match.astype(int)
-
-        if target_body_parts:
-            cat_matches += results_df['BodyPart'].isin(target_body_parts).astype(int)
-
-        cat_ratio = (cat_matches / max(total_criteria, 1)).to_numpy()
-
-        # 6. Scoring and Fusion
-        if filter_mode == "Strict Filter":
+        # Step 4: Optional Strict Filter
+        strict_no_matches = False
+        strict_applied = filter_mode == "Strict Filter"
+        if strict_applied:
             strict_mask = pd.Series(True, index=results_df.index)
-            for col, val in active_filters.items():
-                strict_mask = strict_mask & (results_df[col].str.lower() == val.lower())
+            if fitness_goal != "Any":
+                strict_mask &= results_df["Type"].str.lower() == fitness_goal.lower()
+            if equipment != "Any":
+                strict_mask &= results_df["Equipment"].str.lower() == equipment.lower()
+            if difficulty_level != "Any":
+                strict_mask &= results_df["Level"].str.lower() == difficulty_level.lower()
             if target_body_parts:
-                strict_mask = strict_mask & (results_df['BodyPart'].isin(target_body_parts))
-            
-            if strict_mask.sum() > 0:
-                results_df = results_df[strict_mask].copy()
-                text_sim = text_sim[strict_mask.to_numpy()]
-                cat_matches = cat_matches[strict_mask]
-                final_score = text_sim
-            else:
-                # Fallback to smart hybrid if strict returns no match
-                final_score = 0.40 * cat_ratio + 0.35 * text_sim + 0.25 * body_part_match
-        else:
-            # Smart Hybrid Fusion
-            if target_body_parts and (active_filters or cleaned_free_text):
-                # Strong body part alignment: Ensures exercises for conflicting regions cannot rank top
-                final_score = 0.35 * cat_ratio + 0.35 * text_sim + 0.30 * body_part_match
-            elif target_body_parts:
-                # Only body part specified
-                final_score = 0.40 * text_sim + 0.60 * body_part_match
-            elif active_filters and cleaned_free_text:
-                final_score = 0.45 * cat_ratio + 0.55 * text_sim
-            elif active_filters:
-                final_score = 0.40 * cat_ratio + 0.60 * text_sim
-            else:
-                final_score = text_sim
+                strict_mask &= results_df["BodyPart"].isin(target_body_parts)
 
-        results_df['similarity_score'] = final_score
-        results_df['matched_criteria_count'] = cat_matches
+            results_df = results_df[strict_mask].copy()
+            if results_df.empty:
+                strict_no_matches = True
+                for col in ("match_percentage", "rule_adjustment", "adjusted_score", "safety_badge", "safety_explanation"):
+                    results_df[col] = pd.Series(dtype="object")
+                self.last_query_info = {
+                    "empty_input": False,
+                    "strict_filter_applied": True,
+                    "strict_no_matches": True,
+                    "target_body_parts": target_body_parts,
+                    "injury_cues": injury_cues,
+                }
+                results_df.attrs["translation"] = self.last_translation
+                results_df.attrs["query_info"] = self.last_query_info
+                return results_df[OUTPUT_COLUMNS]
 
-        # Calculate calibrated match percentage
-        if not active_filters and not target_body_parts and cleaned_free_text:
-            max_sim = text_sim.max()
-            if max_sim > 0:
-                calibrated = np.clip(text_sim / max(max_sim, 0.5), 0.0, 1.0)
-                results_df['match_percentage'] = (calibrated * 100).round().astype(int)
-            else:
-                results_df['match_percentage'] = 0
-        else:
-            results_df['match_percentage'] = (np.clip(final_score, 0.0, 1.0) * 100).round().astype(int)
+        # Step 5: Rule-Based Safety & Physiological Scoring Layer
+        adjusted_scores: list[float] = []
+        rule_adjustments: list[float] = []
+        safety_badges: list[str] = []
+        safety_explanations: list[str] = []
 
-        results_df.attrs['translation'] = self.last_translation
-        ranked_df = results_df.sort_values(by=['similarity_score', 'matched_criteria_count'], ascending=[False, False]).head(top_n)
-        return ranked_df[['Title', 'Type', 'BodyPart', 'Equipment', 'Level', 'Desc', 'match_percentage', 'similarity_score', 'matched_criteria_count']]
+        for _, row in results_df.iterrows():
+            raw_score = float(row["cosine_similarity"])
+            bounded_score, badges, reasons = self._apply_safety_rules(
+                row=row,
+                raw_score=raw_score,
+                gender=gender,
+                body_weight=float(body_weight),
+                target_body_parts=target_body_parts,
+                injury_cues=injury_cues,
+            )
+            adjusted_scores.append(bounded_score)
+            rule_adjustments.append(round(bounded_score - raw_score, 4))
+            safety_badges.append("; ".join(badges))
+            safety_explanations.append("; ".join(reasons) if reasons else "No rule adjustment")
+
+        results_df["adjusted_score"] = adjusted_scores
+        results_df["rule_adjustment"] = rule_adjustments
+        results_df["safety_badge"] = safety_badges
+        results_df["safety_explanation"] = safety_explanations
+        results_df["match_percentage"] = (
+            np.clip(results_df["adjusted_score"], 0.0, 1.0) * 100
+        ).round().astype(int)
+
+        self.last_query_info = {
+            "empty_input": False,
+            "strict_filter_applied": strict_applied,
+            "strict_no_matches": strict_no_matches,
+            "target_body_parts": target_body_parts,
+            "injury_cues": injury_cues,
+            "true_positive_threshold": TRUE_POSITIVE_THRESHOLD,
+        }
+        results_df.attrs["translation"] = self.last_translation
+        results_df.attrs["query_info"] = self.last_query_info
+
+        ranked_df = results_df.sort_values(
+            by=["adjusted_score", "cosine_similarity"], ascending=[False, False]
+        ).head(top_n)
+        return ranked_df[OUTPUT_COLUMNS]
